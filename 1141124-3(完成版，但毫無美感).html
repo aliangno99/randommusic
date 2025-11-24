@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"/>
+<title>64-Step Music Generator — Download Fixed</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+<style>
+  body{background:#0b0b0b;color:#eee;font-family:system-ui,Segoe UI,Roboto;padding:18px;}
+  h1{margin:0 0 12px 0}
+  label,select,input,button{margin:6px 6px 0 0}
+  .controls{margin-bottom:12px}
+  .track{border:1px solid #2b2b2b;padding:8px;margin-bottom:8px;border-radius:6px;background:#111}
+  .grid{display:grid;grid-template-columns:repeat(64,12px);gap:4px;margin-top:8px}
+  .cell{width:12px;height:12px;background:#222;cursor:pointer;border-radius:3px}
+  .cell.on{background:#2ecc71}
+  .meta{display:flex;gap:8px;align-items:center}
+</style>
+</head>
+<body>
+<h1>64-Step Music Generator — Download Fixed</h1>
+
+<div class="controls">
+  <label>風格</label>
+  <select id="styleSelect"></select>
+
+  <label>BPM</label>
+  <input id="bpm" type="number" value="90" min="40" max="240"/>
+
+  <label>時長(秒)</label>
+  <input id="duration" type="number" value="16" min="1" max="3600"/>
+
+  <button id="applyStyle">套用風格</button>
+  <button id="rand">亂數生成</button>
+  <button id="addTrack">新增音軌</button>
+  <button id="play">▶ 播放</button>
+  <button id="stop">■ 停止</button>
+  <button id="download">⬇ 下載 WAV</button>
+</div>
+
+<div id="tracks"></div>
+
+<script>
+/* ---------- Config & Helpers ---------- */
+const STEP_COUNT = 64;
+const INSTRS = ["synth","kick","snare","hihat","bass","sample"];
+const SAMPLE_URLS = {
+  sample: "https://tonejs.github.io/audio/berklee/gong_1.mp3",
+  kick: "https://tonejs.github.io/audio/drum-samples/CR78/kick.mp3",
+  snare: "https://tonejs.github.io/audio/drum-samples/CR78/snare.mp3",
+  hihat: "https://tonejs.github.io/audio/drum-samples/CR78/hihat.mp3"
+};
+
+function makePattern(d){ return Array.from({length:STEP_COUNT},()=>Math.random()<d); }
+function strictStep(n){ const a=Array(STEP_COUNT).fill(false); for(let i=0;i<STEP_COUNT;i+=n) a[i]=true; return a; }
+
+/* ---------- Styles (64-step templates) ---------- */
+const STYLES = {
+  "LoFi":[["kick",makePattern(0.28)],["snare",makePattern(0.16)],["hihat",makePattern(0.8)],["synth",makePattern(0.28)]],
+  "HipHop":[["kick",makePattern(0.34)],["snare",makePattern(0.22)],["hihat",makePattern(0.5)],["bass",makePattern(0.18)]],
+  "Jazz":[["hihat",makePattern(0.85)],["snare",makePattern(0.32)],["synth",makePattern(0.22)]],
+  "Rock":[["kick",strictStep(4)],["snare",strictStep(8)],["hihat",makePattern(0.7)],["synth",makePattern(0.35)]],
+  "EDM":[["kick",strictStep(1)],["hihat",makePattern(0.95)],["synth",makePattern(0.45)]],
+  "Trap":[["kick",makePattern(0.45)],["snare",makePattern(0.22)],["hihat",makePattern(0.96)],["bass",makePattern(0.2)]],
+  "House":[["kick",strictStep(1)],["hihat",makePattern(0.92)],["synth",makePattern(0.4)]],
+  "Ambient":[["synth",makePattern(0.18)],["hihat",makePattern(0.25)]],
+  "Classical":[["synth",makePattern(0.12)],["bass",makePattern(0.08)]],
+  "Funk":[["snare",makePattern(0.34)],["bass",makePattern(0.22)],["hihat",makePattern(0.78)]],
+  "Blues":[["synth",makePattern(0.2)],["snare",makePattern(0.2)]],
+  "Reggae":[["kick",makePattern(0.28)],["synth",makePattern(0.18)]],
+  "Cinematic":[["synth",makePattern(0.18)],["bass",makePattern(0.12)]],
+  "Synthwave":[["kick",strictStep(1)],["synth",makePattern(0.4)]],
+  "Pop":[["kick",makePattern(0.3)],["snare",strictStep(8)],["synth",makePattern(0.32)]],
+  "Metal":[["kick",makePattern(0.6)],["snare",makePattern(0.6)],["hihat",makePattern(0.9)]],
+  "Latin":[["kick",makePattern(0.34)],["hihat",makePattern(0.6)],["synth",makePattern(0.28)]],
+  "Disco":[["snare",strictStep(8)],["hihat",makePattern(0.9)],["synth",makePattern(0.38)]]
+};
+
+/* populate style select */
+const styleSel = document.getElementById('styleSelect');
+Object.keys(STYLES).forEach(k=>{ const o=document.createElement('option'); o.value=k; o.textContent=k; styleSel.appendChild(o); });
+
+/* app state */
+let tracks = []; // {type, steps[64], synth}
+let sequences = [];
+let isPlaying = false;
+
+/* ---------- Instruments ---------- */
+function createLiveInstrument(type){
+  if(type==='kick') return new Tone.MembraneSynth().toDestination();
+  if(type==='snare') return new Tone.NoiseSynth({noise:{type:'white'},envelope:{attack:0.001,decay:0.18,sustain:0}}).toDestination();
+  if(type==='hihat') return new Tone.MetalSynth({frequency:400,envelope:{attack:0.001,decay:0.06,sustain:0}}).toDestination();
+  if(type==='bass') return new Tone.MonoSynth({oscillator:{type:'square'},envelope:{attack:0.01,decay:0.2,sustain:0.4,release:0.3}}).toDestination();
+  if(type==='sample') return new Tone.Player({url:SAMPLE_URLS.sample, autostart:false}).toDestination();
+  return new Tone.Synth({oscillator:{type:'sine'}}).toDestination();
+}
+
+/* ---------- UI rendering ---------- */
+const tracksDiv = document.getElementById('tracks');
+function renderAllTracks(){
+  tracksDiv.innerHTML = '';
+  tracks.forEach((t, idx)=>{
+    const tr = document.createElement('div'); tr.className='track';
+    const meta = document.createElement('div'); meta.className='meta';
+    const label = document.createElement('div'); label.textContent=`軌 ${idx+1}`;
+    const sel = document.createElement('select');
+    INSTRS.forEach(i=>{ const o=document.createElement('option'); o.value=i; o.textContent=i; sel.appendChild(o); });
+    sel.value = t.type;
+    sel.onchange = ()=>{
+      t.type = sel.value;
+      if(t.synth && typeof t.synth.dispose === 'function') t.synth.dispose();
+      t.synth = createLiveInstrument(t.type);
+    };
+    meta.appendChild(label); meta.appendChild(sel); tr.appendChild(meta);
+    const grid = document.createElement('div'); grid.className='grid';
+    for(let i=0;i<STEP_COUNT;i++){
+      const c = document.createElement('div');
+      c.className = 'cell' + (t.steps[i] ? ' on' : '');
+      c.onclick = ()=>{ t.steps[i] = !t.steps[i]; c.classList.toggle('on', t.steps[i]); };
+      grid.appendChild(c);
+    }
+    tr.appendChild(grid);
+    tracksDiv.appendChild(tr);
+  });
+}
+
+/* ---------- Track management ---------- */
+function addTrack(type='synth', pattern=null){
+  const steps = pattern ? pattern.slice(0,STEP_COUNT) : Array.from({length:STEP_COUNT},()=>false);
+  const synth = createLiveInstrument(type);
+  tracks.push({type, steps, synth});
+  renderAllTracks();
+}
+
+/* ---------- Style / Random ---------- */
+function applyStyle(){ const style = styleSel.value; const map = STYLES[style]; tracks = []; map.forEach(p=>addTrack(p[0], p[1])); }
+function randomize(){ tracks = []; const cnt = 3 + Math.floor(Math.random()*4); for(let i=0;i<cnt;i++){ const t = INSTRS[Math.floor(Math.random()*INSTRS.length)]; addTrack(t, makePattern(Math.random()*0.6+0.15)); } }
+
+/* ---------- Sequencing & Playback ---------- */
+function clearSequences(){ sequences.forEach(s=>s.dispose && s.dispose()); sequences = []; }
+
+async function play(){
+  if(isPlaying) return;
+  await Tone.start();
+  stop(); // ensure clean
+  const bpm = Number(document.getElementById('bpm').value) || 90;
+  Tone.Transport.bpm.value = bpm;
+  clearSequences();
+
+  tracks.forEach(track=>{
+    const seq = new Tone.Sequence((time, stepIndex)=>{
+      if(track.steps[stepIndex]){
+        if(track.type==='sample'){ if(track.synth && track.synth.start) track.synth.start(time); }
+        else if(track.type==='kick') track.synth.triggerAttackRelease('A1','16n',time);
+        else if(track.type==='snare') track.synth.triggerAttackRelease('16n',time);
+        else if(track.type==='hihat') track.synth.triggerAttackRelease('16n',time);
+        else if(track.type==='bass') track.synth.triggerAttackRelease('C2','8n',time);
+        else track.synth.triggerAttackRelease('C4','16n',time);
+      }
+    }, [...Array(STEP_COUNT).keys()], '16n');
+    seq.start(0);
+    sequences.push(seq);
+  });
+
+  Tone.Transport.loop = true;
+  Tone.Transport.loopStart = 0;
+  Tone.Transport.loopEnd = `${STEP_COUNT/16}m`; // 64 steps = 4 measures
+  Tone.Transport.start();
+  isPlaying = true;
+}
+
+/* stop */
+function stop(){
+  Tone.Transport.stop();
+  Tone.Transport.cancel();
+  clearSequences();
+  isPlaying = false;
+}
+
+/* ---------- Offline render and WAV export (fixed) ---------- */
+async function downloadWav(){
+  await Tone.start();
+  stop();
+
+  const bpm = Number(document.getElementById('bpm').value) || 90;
+  const durationSec = Math.min(Number(document.getElementById('duration').value) || 16, 3600);
+  const stepSec = 60 / bpm / 4;
+  const totalSteps = Math.ceil(durationSec / stepSec);
+
+  // Use Tone.Offline to render an AudioBuffer
+  const audioBuffer = await Tone.Offline((context) => {
+    // inside Offline, use context.destination implicitly
+    // create offline instruments mapped to destination
+    const localInstruments = tracks.map(t => {
+      if(t.type==='kick') return new Tone.MembraneSynth().toDestination();
+      if(t.type==='snare') return new Tone.NoiseSynth({noise:{type:'white'},envelope:{attack:0.001,decay:0.18,sustain:0}}).toDestination();
+      if(t.type==='hihat') return new Tone.MetalSynth({frequency:400,envelope:{attack:0.001,decay:0.06,sustain:0}}).toDestination();
+      if(t.type==='bass') return new Tone.MonoSynth({oscillator:{type:'square'}}).toDestination();
+      // sample fallback: offline sample loading is async/unreliable; use synth proxy
+      return new Tone.Synth({oscillator:{type:'sine'}}).toDestination();
+    });
+
+    for(let i=0;i<totalSteps;i++){
+      const tstep = i % STEP_COUNT;
+      const time = i * stepSec;
+      tracks.forEach((tr, idx)=>{
+        if(tr.steps[tstep]){
+          const inst = localInstruments[idx];
+          if(tr.type==='kick') inst.triggerAttackRelease('A1','16n',time);
+          else if(tr.type==='snare') inst.triggerAttackRelease('16n',time);
+          else if(tr.type==='hihat') inst.triggerAttackRelease('16n',time);
+          else if(tr.type==='bass') inst.triggerAttackRelease('C2','8n',time);
+          else inst.triggerAttackRelease('C4','16n',time);
+        }
+      });
+    }
+
+    // start / stop transport for offline render
+    Tone.Transport.start(0);
+    Tone.Transport.stop(durationSec + 0.05);
+  }, durationSec + 0.1); // total offline length
+
+  // audioBuffer is an AudioBuffer
+  const wavBlob = audioBufferToWavBlob(audioBuffer);
+  const url = URL.createObjectURL(wavBlob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'music.wav';
+  a.click();
+}
+
+/* Convert AudioBuffer -> WAV Blob (stereo if needed) */
+function audioBufferToWavBlob(buffer){
+  const numChannels = buffer.numberOfChannels;
+  const sampleRate = buffer.sampleRate;
+  const length = buffer.length * numChannels * 2 + 44;
+  const arrayBuffer = new ArrayBuffer(length);
+  const view = new DataView(arrayBuffer);
+
+  function writeString(view, offset, str){
+    for(let i=0;i<str.length;i++) view.setUint8(offset+i, str.charCodeAt(i));
+  }
+
+  let offset = 0;
+  writeString(view, offset, 'RIFF'); offset += 4;
+  view.setUint32(offset, 36 + buffer.length * numChannels * 2, true); offset += 4;
+  writeString(view, offset, 'WAVE'); offset += 4;
+  writeString(view, offset, 'fmt '); offset += 4;
+  view.setUint32(offset, 16, true); offset += 4;
+  view.setUint16(offset, 1, true); offset += 2;
+  view.setUint16(offset, numChannels, true); offset += 2;
+  view.setUint32(offset, sampleRate, true); offset += 4;
+  view.setUint32(offset, sampleRate * numChannels * 2, true); offset += 4;
+  view.setUint16(offset, numChannels * 2, true); offset += 2;
+  view.setUint16(offset, 16, true); offset += 2;
+  writeString(view, offset, 'data'); offset += 4;
+  view.setUint32(offset, buffer.length * numChannels * 2, true); offset += 4;
+
+  // interleave
+  const channels = [];
+  for(let i=0;i<numChannels;i++) channels.push(buffer.getChannelData(i));
+  let pos = 44;
+  for(let i=0;i<buffer.length;i++){
+    for(let ch=0; ch<numChannels; ch++){
+      let sample = Math.max(-1, Math.min(1, channels[ch][i]));
+      view.setInt16(pos, sample < 0 ? sample * 0x8000 : sample * 0x7FFF, true);
+      pos += 2;
+    }
+  }
+
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+/* ---------- Bindings ---------- */
+document.getElementById('addTrack').onclick = ()=>addTrack();
+document.getElementById('applyStyle').onclick = applyStyle;
+document.getElementById('rand').onclick = randomize;
+document.getElementById('play').onclick = play;
+document.getElementById('stop').onclick = stop;
+document.getElementById('download').onclick = downloadWav;
+document.getElementById('bpm').onchange = ()=>{ Tone.Transport.bpm.value = Number(document.getElementById('bpm').value) || 90; };
+
+/* ---------- Init ---------- */
+addTrack('synth');
+</script>
+</body>
+</html>
